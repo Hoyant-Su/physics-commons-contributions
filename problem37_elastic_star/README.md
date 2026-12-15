@@ -25,7 +25,13 @@ Verified with the unmodified official `tests/check.py` (two-resolution `n = 4096
 | Surface state ($r = R$) | $\rho = 0.849965$, $p_r = 3.39 \times 10^{-14}$, $p_t = 0.368344$, $u = 0.4941$, $v = 1.2002$ | $u, v \in [0.0025, 16]$ |
 | Constitutive condition ratio $\sum |c_{\text{full}}| / F(1,1,1)$ | `91.6638` | `<= 1000` |
 
+## Prior Physics Commons Context
+
+This submission is an independent L3 improvement over the published 2022–2026 literature comparator (`0.389`). Earlier accepted Physics Commons submissions [#25](https://github.com/OpenRSI-Foundation/physics-commons/issues/25) (`C = 0.39434526`, score `41.1202`) and [#434](https://github.com/OpenRSI-Foundation/physics-commons/issues/434) (`C = 0.39430001`, score `41.0164`) achieved higher compactness in the same degree-6 class; all search code, C evaluator source, and optimization checkpoints in this folder were generated independently from scratch.
+
 ## Files
+- `scripts/`: Complete search scripts (`build_fast_eval.py`, `optimize_star.py`, `optimize_cmaes.py`, `optimize_cmaes_r2.py`) and exact-parity C evaluator (`fast_solver.c`).
+- `checkpoints/`: Optimization checkpoints from Stages 1–3 (`stage2_results.json`, `cmaes_results.json`, `cmaes_r2_results.json`).
 
 - `submission/star.json`: Submitted 23-orbit degree-6 symmetric polynomial constitutive law (2,560 bytes).
 - `check_output.txt`: Verbatim output from unmodified official `tests/check.py` on `submission/`.
