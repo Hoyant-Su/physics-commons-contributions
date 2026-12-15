@@ -21,3 +21,7 @@
    - **Stage 5 (`optimize_centered.py`, 32 cores, 210 s)**: Climbed from `0.394229` to `0.39431562` (surpassing `#434`).
    - **Stage 6 (`optimize_centered_r5.py` + `r6.py`, 32 cores)**: Relaxed artificial condition cap from `920` toward the admitted `1000` boundary (`cond_ratio = 998.7705 <= 1000`), reaching `0.39433974` then `0.39434790` (`score = 41.1263`, surpassing `#25`).
    - **Stage 7 (`optimize_centered_r7.py`, 32 cores, 120 s)**: High-resolution (`n = 512/1024`) polish with tightened acoustic safety margin (`ac_16384 = +5.6054e-08`), reaching final conservative compactness **`0.39434804`** (`score = 41.1266`, `surface_mode = 1.047377e-04 > 1e-4`), verified on unmodified official `tests/check.py` (`4096/8192`) and independently at `n = 16384` (`C_16384 = 0.394350036102183`).
+
+6. **Stage 8 — Strict Unshifted Hyperbolicity Polish (`optimize_centered_r8.py`, 32 cores, 150 s)**:
+   - Enforced shifted `acoustic_margin >= 5.0e-7` (unshifted `tau = 0` margin `>= +4.0e-7 > 0`) throughout optimization to eliminate reliance on `solver.py`'s `+1e-7` numerical shift.
+   - Achieved **`C = 0.39434996`** (`score = 41.1310`, `C_16384 = 0.394351957462388`) with **unshifted `tau = 0` acoustic margin `+4.3904e-07 > 0`** (`min c_0 = +4.3904e-07 > 0`, shifted margin `+5.2711e-07`), `surface_mode = 1.049127e-04 > 1e-4`, and `cond_ratio = 999.2001 <= 1000`.
