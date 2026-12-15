@@ -1,39 +1,35 @@
-#!/usr/bin/env python3
 r"""
-Certified verifier for Physics Commons PC-840:
+Exact verifier for Physics Commons PC-840:
 "Do three mutually orthogonal quantum Latin squares of order ten exist?"
 
 Reference problem:
   https://openrsi.foundation/openrsi-physics/#commons/p/PC-840
+  https://github.com/OpenRSI-Foundation/physics-commons/issues/82
 
-Mathematical specification:
+Mathematical specification (exact arithmetic over Q(i)):
   For a = 1, 2, 3, let Q^(a) be a d x d array (d = 10 for PC-840) whose cell (i, j)
-  contains a unit vector q^(a)_{ij} in C^d.
-    1. Unit norm: ||q^(a)_{ij}||_2 = 1 for all a, i, j.
-    2. Quantum Latin square (rows): for each a and each row i, {q^(a)_{i,0}, ..., q^(a)_{i,d-1}}
-       is an orthonormal basis of C^d.
-    3. Quantum Latin square (columns): for each a and each column j, {q^(a)_{0,j}, ..., q^(a)_{d-1,j}}
-       is an orthonormal basis of C^d.
-    4. Pairwise mutual orthogonality (product vectors): for each pair (a, b) with 1 <= a < b <= 3,
-       the d^2 product vectors {q^(a)_{ij} \otimes q^(b)_{ij} : 0 <= i, j < d}
-       form an orthonormal basis of C^d \otimes C^d = C^(d^2).
-       Because each array stores vectors in C^d separately, arbitrary entangled vectors
-       in C^(d^2) are disallowed by construction.
+  contains a vector q^(a)_{ij} in Q(i)^d.
+    1. Exact unit norm: <q^(a)_{ij} | q^(a)_{ij}> = 1 for all a, i, j.
+    2. Exact quantum Latin square (rows): for each a and each row i,
+       <q^(a)_{i,j} | q^(a)_{i,j'}> = delta_{j,j'}.
+    3. Exact quantum Latin square (columns): for each a and each column j,
+       <q^(a)_{i,j} | q^(a)_{i',j}> = delta_{i,i'}.
+    4. Exact pairwise mutual orthogonality of product vectors: for each pair
+       (a, b) in {(1,2), (1,3), (2,3)} and all (i, j), (i', j'):
+         <q^(a)_{ij} | q^(a)_{i'j'}> * <q^(b)_{ij} | q^(b)_{i'j'}> = delta_{(i,j),(i',j')}.
+       Because each array stores vectors in C^d separately, arbitrary entangled
+       two-qudit entries in C^(d^2) are disallowed by construction.
 
-Input format (JSON or NPZ):
-  - JSON file containing:
-      {
-        "order": 10,                      // optional; defaults to --order (10)
-        "squares": [Q1, Q2, Q3]           // 3 arrays of shape (d, d, d), each entry either:
-                                          //   - number (real),
-                                          //   - [re, im] pair of floats/ints/strings (rationals), or
-                                          //   - {"re": ..., "im": ...}
-      }
-    Alternatively, a directory containing `submission.json` or `squares.npz`.
-  - NPZ file containing complex array `squares` of shape (3, d, d, d).
+Input format (JSON only — uncertified floating-point/NPZ inputs are rejected):
+  JSON object with allowed keys {"squares"} or {"order", "squares"}:
+    - "order" (optional): strict JSON integer (not bool, float, or string).
+    - "squares": list of 3 arrays of shape (d, d, d), where each complex entry is:
+        * an exact real scalar: strict int (not bool) or exact rational/decimal string ("3/5", "-0.25"), OR
+        * a 2-element list [re, im] of exact real scalars, OR
+        * a dict {"re": re, "im": im} with NO extra keys, where re and im are exact real scalars.
 
 Exit code:
-  0 if valid, 1 if invalid.
+  0 iff exact verification succeeds (valid: true); 1 otherwise.
   The final stdout line is a single JSON object (Physics Commons verdict contract).
 """
 
@@ -42,236 +38,344 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
+import re
 import sys
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Tuple
 
-import numpy as np
+_EXACT_NUM_RE = re.compile(
+    r"^[+-]?(?:(?:\d+(?:/[1-9]\d*)?)|(?:\d+\.\d+))$"
+)
 
 
-def _parse_scalar(x: Any) -> Tuple[complex, bool]:
-    """Parse a scalar entry into complex128; return (value, is_exact_rational)."""
-    if isinstance(x, (int, float)) and not isinstance(x, bool):
-        if not math.isfinite(float(x)):
-            raise ValueError(f"Non-finite scalar entry: {x!r}")
-        return complex(float(x), 0.0), isinstance(x, int)
+class QComplex:
+    """Exact Gaussian rational a + b*i with a, b in fractions.Fraction."""
+
+    __slots__ = ("re", "im")
+
+    def __init__(self, re_val: Fraction, im_val: Fraction = Fraction(0)) -> None:
+        self.re = re_val
+        self.im = im_val
+
+    def __add__(self, other: "QComplex") -> "QComplex":
+        return QComplex(self.re + other.re, self.im + other.im)
+
+    def __sub__(self, other: "QComplex") -> "QComplex":
+        return QComplex(self.re - other.re, self.im - other.im)
+
+    def __mul__(self, other: "QComplex") -> "QComplex":
+        return QComplex(
+            self.re * other.re - self.im * other.im,
+            self.re * other.im + self.im * other.re,
+        )
+
+    def conj(self) -> "QComplex":
+        return QComplex(self.re, -self.im)
+
+    def norm_sq(self) -> Fraction:
+        return self.re * self.re + self.im * self.im
+
+    def is_zero(self) -> bool:
+        return self.re == 0 and self.im == 0
+
+    def is_one(self) -> bool:
+        return self.re == 1 and self.im == 0
+
+
+_QZERO = QComplex(Fraction(0), Fraction(0))
+_QONE = QComplex(Fraction(1), Fraction(0))
+
+
+def _inner(u: list[QComplex], v: list[QComplex]) -> QComplex:
+    """Exact Hermitian inner product <u | v> = sum_k conj(u_k) * v_k."""
+    re_sum = Fraction(0)
+    im_sum = Fraction(0)
+    for uk, vk in zip(u, v):
+        re_sum += uk.re * vk.re + uk.im * vk.im
+        im_sum += uk.re * vk.im - uk.im * vk.re
+    return QComplex(re_sum, im_sum)
+
+
+def _norm_sq_vec(u: list[QComplex]) -> Fraction:
+    s = Fraction(0)
+    for uk in u:
+        s += uk.re * uk.re + uk.im * uk.im
+    return s
+
+
+def _parse_real_exact(x: Any) -> Fraction:
+    """Parse a strict real exact scalar (int excluding bool, or exact rational/decimal string)."""
+    if isinstance(x, bool):
+        raise ValueError(f"Boolean is not a valid real scalar: {x!r}")
+    if isinstance(x, int):
+        return Fraction(x, 1)
+    if isinstance(x, float):
+        raise ValueError(
+            f"Uncertified floating-point scalar {x!r} is rejected; "
+            "provide exact integers or rational/decimal strings (e.g. '3/5')."
+        )
     if isinstance(x, str):
-        val = float(Fraction(x))
-        return complex(val, 0.0), True
-    if isinstance(x, (list, tuple)) and len(x) == 2:
-        re_v, re_ex = _parse_scalar(x[0])
-        im_v, im_ex = _parse_scalar(x[1])
-        return complex(re_v.real, im_v.real), (re_ex and im_ex)
-    if isinstance(x, dict) and "re" in x and "im" in x:
-        re_v, re_ex = _parse_scalar(x["re"])
-        im_v, im_ex = _parse_scalar(x["im"])
-        return complex(re_v.real, im_v.real), (re_ex and im_ex)
-    raise ValueError(f"Unsupported complex entry format: {x!r}")
+        s = x.strip()
+        if not _EXACT_NUM_RE.match(s):
+            raise ValueError(f"Malformed exact rational/decimal string: {x!r}")
+        return Fraction(s)
+    raise ValueError(f"Expected real exact scalar (int or rational string), got {type(x).__name__}: {x!r}")
 
 
-def load_squares(path: Path) -> Tuple[np.ndarray, int | None]:
-    """Load complex array of shape (3, d, d, d) from JSON, NPZ, or directory."""
+def _parse_scalar(x: Any) -> QComplex:
+    """Parse a complex entry into exact QComplex; reject nested lists/dicts, extra keys, and floats."""
+    if isinstance(x, (int, str)) and not isinstance(x, bool):
+        return QComplex(_parse_real_exact(x), Fraction(0))
+    if isinstance(x, bool) or isinstance(x, float):
+        _parse_real_exact(x)  # raises descriptive ValueError
+    if isinstance(x, list):
+        if len(x) != 2:
+            raise ValueError(f"Complex list entry must have length 2 [re, im], got length {len(x)}")
+        return QComplex(_parse_real_exact(x[0]), _parse_real_exact(x[1]))
+    if isinstance(x, dict):
+        if set(x.keys()) != {"re", "im"}:
+            raise ValueError(f"Complex dict entry must have exact keys {{'re', 'im'}}, got {sorted(x.keys())}")
+        return QComplex(_parse_real_exact(x["re"]), _parse_real_exact(x["im"]))
+    raise ValueError(f"Unsupported complex entry type {type(x).__name__}: {x!r}")
+
+
+def _parse_strict_order(val: Any) -> int:
+    """Require declared order to be a strict positive Python int (reject bool, float, str, NaN)."""
+    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+        raise ValueError(f"'order' must be a strict positive integer, got {type(val).__name__}: {val!r}")
+    return val
+
+
+def load_squares(path: Path) -> Tuple[list[list[list[list[QComplex]]]], int | None]:
+    """Load exact Q(i) array of shape (3, d, d, d) from JSON file or directory."""
     if path.is_dir():
-        for name in ("submission.json", "squares.json", "moqls.json", "squares.npz"):
+        for name in ("submission.json", "squares.json", "moqls.json"):
             cand = path / name
             if cand.is_file():
                 path = cand
                 break
         else:
             raise FileNotFoundError(
-                f"No submission.json / squares.json / moqls.json / squares.npz in {path}"
+                f"No exact JSON file (submission.json / squares.json / moqls.json) in {path}"
             )
 
     if path.suffix.lower() == ".npz":
-        data = np.load(path)
-        if "squares" not in data:
-            raise ValueError("NPZ file must contain array key 'squares'")
-        arr = np.asarray(data["squares"], dtype=np.complex128)
-        declared_order = int(data["order"]) if "order" in data else None
-        return arr, declared_order
+        raise ValueError(
+            "Uncertified binary floating-point .npz files are rejected; "
+            "submit exact rational JSON over Q(i)."
+        )
+
+    def _reject_constants(c: str) -> Any:
+        raise ValueError(f"Non-standard JSON constant not allowed: {c}")
 
     with path.open("r", encoding="utf-8") as f:
-        obj = json.load(f)
-    if not isinstance(obj, dict) or "squares" not in obj:
-        raise ValueError("JSON submission must be an object with key 'squares'")
-    declared_order = obj.get("order")
+        obj = json.load(f, parse_constant=_reject_constants)
+
+    if not isinstance(obj, dict):
+        raise ValueError("JSON submission must be an object")
+    extra_keys = set(obj.keys()) - {"order", "squares", "note"}
+    if extra_keys:
+        raise ValueError(f"Unexpected top-level JSON keys: {sorted(extra_keys)}")
+    if "squares" not in obj:
+        raise ValueError("JSON submission must contain key 'squares'")
+
+    declared_order = _parse_strict_order(obj["order"]) if "order" in obj else None
     raw = obj["squares"]
     if not isinstance(raw, list) or len(raw) != 3:
         raise ValueError(f"'squares' must be a list of length 3, got {type(raw).__name__}")
+    if not isinstance(raw[0], list) or len(raw[0]) == 0:
+        raise ValueError("Square 0 must be a non-empty list of rows")
     d = len(raw[0])
-    arr = np.zeros((3, d, d, d), dtype=np.complex128)
+
+    squares: list[list[list[list[QComplex]]]] = []
     for a in range(3):
         if not isinstance(raw[a], list) or len(raw[a]) != d:
             raise ValueError(f"Square {a} must have {d} rows")
+        sq_a: list[list[list[QComplex]]] = []
         for i in range(d):
             if not isinstance(raw[a][i], list) or len(raw[a][i]) != d:
                 raise ValueError(f"Square {a} row {i} must have {d} columns")
+            row_i: list[list[QComplex]] = []
             for j in range(d):
-                vec = raw[a][i][j]
-                if not isinstance(vec, list) or len(vec) != d:
+                vec_raw = raw[a][i][j]
+                if not isinstance(vec_raw, list) or len(vec_raw) != d:
                     raise ValueError(f"Cell ({a},{i},{j}) must be a vector of length {d}")
-                for k in range(d):
-                    val, _ = _parse_scalar(vec[k])
-                    arr[a, i, j, k] = val
-    return arr, declared_order
+                row_i.append([_parse_scalar(c) for c in vec_raw])
+            sq_a.append(row_i)
+        squares.append(sq_a)
+    return squares, declared_order
 
 
-def classify_nonclassical(arr: np.ndarray, tol: float = 1e-7) -> Tuple[bool, float]:
+def classify_nonclassical(squares: list[list[list[list[QComplex]]]]) -> Tuple[bool, float]:
     """
-    Determine whether the 3-MOQLS is genuinely non-classical.
-    A quantum Latin square Q^(a) is classical (up to global unitary change of basis)
-    iff all cell projectors P^(a)_{ij} = |q^(a)_{ij}><q^(a)_{ij}| pairwise commute.
-    Returns (is_classical, max_commutator_frobenius_norm).
+    Exact non-classicality classification over Q(i) with ZERO hardcoded float floor.
+    Guarded against unnormalized vectors if called directly: normalizes each pair's
+    overlap ratio by ||u||^2 * ||v||^2.
+
+    For rank-1 projectors P_u = |u><u|/||u||^2 and P_v = |v><v|/||v||^2:
+      ||[P_u, P_v]||_F^2 = 2 * r * (1 - r),  where r = |<u|v>|^2 / (||u||^2 ||v||^2) in [0, 1].
+    All projectors within each square pairwise commute iff r in {0, 1} for every pair (u, v).
+    Returns (is_classical, max_commutator_frobenius_norm_float).
     """
-    d = arr.shape[1]
-    max_comm = 0.0
+    max_comm_sq = Fraction(0)
     for a in range(3):
-        # Flatten d^2 vectors of shape (d^2, d)
-        vecs = arr[a].reshape(d * d, d)
-        # Inner products M[u, v] = <v_u | v_v>.
-        # For rank-1 unit projectors P_u, P_v:
-        #   ||[P_u, P_v]||_F^2 = 2 |<u|v>|^2 (1 - |<u|v>|^2).
-        ov = np.abs(vecs @ vecs.conj().T) ** 2
-        comm_sq = np.maximum(0.0, 2.0 * ov * (1.0 - ov))
-        cmax = float(np.sqrt(np.max(comm_sq)))
-        if cmax > max_comm:
-            max_comm = cmax
-    return (max_comm <= tol), max_comm
+        vecs = [vec for row in squares[a] for vec in row]
+        norms_sq = [_norm_sq_vec(v) for v in vecs]
+        for idx, ns in enumerate(norms_sq):
+            if ns == 0:
+                raise ValueError(f"Zero vector encountered in classify_nonclassical (square {a}, cell {idx})")
+        n_vecs = len(vecs)
+        for u_idx in range(n_vecs):
+            u = vecs[u_idx]
+            nu = norms_sq[u_idx]
+            for v_idx in range(u_idx + 1, n_vecs):
+                ov_sq = _inner(u, vecs[v_idx]).norm_sq()
+                if ov_sq == 0:
+                    continue
+                denom = nu * norms_sq[v_idx]
+                if ov_sq == denom:
+                    continue
+                r = ov_sq / denom
+                comm_sq = Fraction(2) * r * (Fraction(1) - r)
+                if comm_sq > max_comm_sq:
+                    max_comm_sq = comm_sq
+    return (max_comm_sq == 0), math.sqrt(float(max_comm_sq))
 
 
 def verify_moqls(
-    arr: np.ndarray,
+    squares: list[list[list[list[QComplex]]]],
     expected_order: int = 10,
-    tol: float = 1e-9,
 ) -> dict[str, Any]:
-    """Run all unit-norm, row/column QLS, and pairwise product-basis checks."""
-    if arr.ndim != 4 or arr.shape[0] != 3:
+    """Exact verification of unit norms, row/column QLS, and pairwise product-basis Gram equations."""
+    if len(squares) != 3:
+        return {"valid": False, "milestone": "invalid_shape", "score": 0.0, "message": "Expected 3 squares"}
+    d = len(squares[0])
+    if d != expected_order:
         return {
             "valid": False,
-            "milestone": "invalid_shape",
-            "score": 0.0,
-            "message": f"Expected shape (3, {expected_order}, {expected_order}, {expected_order}), got {tuple(arr.shape)}",
-        }
-    _, d1, d2, d3 = arr.shape
-    if not (d1 == d2 == d3 == expected_order):
-        return {
-            "valid": False,
+            "order": d,
             "milestone": "wrong_order",
             "score": 0.0,
-            "message": f"Expected order {expected_order}, got shape {tuple(arr.shape)}",
-        }
-    if not np.all(np.isfinite(arr.real)) or not np.all(np.isfinite(arr.imag)):
-        return {
-            "valid": False,
-            "milestone": "non_finite",
-            "score": 0.0,
-            "message": "Submission contains NaN or Inf entries",
+            "message": f"Expected order {expected_order}, got {d}",
         }
 
-    d = expected_order
-    # 1. Unit norms
-    norms = np.linalg.norm(arr, axis=-1)
-    max_norm_err = float(np.max(np.abs(norms - 1.0)))
-
-    # 2. Row and column orthonormality for each square a = 0, 1, 2
-    eye_d = np.eye(d, dtype=np.complex128)
-    max_row_err = 0.0
-    max_col_err = 0.0
-    min_sv_qls = float("inf")
-    worst_qls_loc = ""
-
+    # 1. Exact unit norms
+    max_norm_err = Fraction(0)
+    norm_fail = None
     for a in range(3):
         for i in range(d):
-            M = arr[a, i, :, :]  # (d, d), rows are cell vectors
-            G = M @ M.conj().T
-            err = float(np.max(np.abs(G - eye_d)))
-            if err > max_row_err:
-                max_row_err = err
-                worst_qls_loc = f"square {a+1} row {i}"
-            sv = float(np.linalg.svd(M, compute_uv=False)[-1])
-            min_sv_qls = min(min_sv_qls, sv)
+            for j in range(d):
+                ns = _norm_sq_vec(squares[a][i][j])
+                err = abs(ns - 1)
+                if err > max_norm_err:
+                    max_norm_err = err
+                    if norm_fail is None and err != 0:
+                        norm_fail = f"square {a+1} cell ({i},{j}) ||q||^2={ns}"
+
+    # 2. Exact row and column orthogonality
+    max_row_err_sq = Fraction(0)
+    max_col_err_sq = Fraction(0)
+    row_fail = None
+    col_fail = None
+    for a in range(3):
+        for i in range(d):
+            for j1 in range(d):
+                for j2 in range(j1 + 1, d):
+                    ip_sq = _inner(squares[a][i][j1], squares[a][i][j2]).norm_sq()
+                    if ip_sq > max_row_err_sq:
+                        max_row_err_sq = ip_sq
+                        if row_fail is None:
+                            row_fail = f"square {a+1} row {i} cols ({j1},{j2})"
         for j in range(d):
-            M = arr[a, :, j, :]  # (d, d)
-            G = M @ M.conj().T
-            err = float(np.max(np.abs(G - eye_d)))
-            if err > max_col_err:
-                max_col_err = err
-                if err >= max_row_err:
-                    worst_qls_loc = f"square {a+1} col {j}"
-            sv = float(np.linalg.svd(M, compute_uv=False)[-1])
-            min_sv_qls = min(min_sv_qls, sv)
+            for i1 in range(d):
+                for i2 in range(i1 + 1, d):
+                    ip_sq = _inner(squares[a][i1][j], squares[a][i2][j]).norm_sq()
+                    if ip_sq > max_col_err_sq:
+                        max_col_err_sq = ip_sq
+                        if col_fail is None:
+                            col_fail = f"square {a+1} col {j} rows ({i1},{i2})"
 
-    max_qls_err = max(max_row_err, max_col_err)
-
-    # 3. Pairwise mutual orthogonality of product vectors q^(a)_{ij} \otimes q^(b)_{ij}
-    eye_d2 = np.eye(d * d, dtype=np.complex128)
-    pair_errors: dict[str, float] = {}
-    min_sv_pair = float("inf")
+    # 3. Exact pairwise mutual orthogonality of product vectors q^(a)_{ij} \otimes q^(b)_{ij}
+    # <q^(a)_u \otimes q^(b)_u | q^(a)_v \otimes q^(b)_v> = <q^(a)_u | q^(a)_v> * <q^(b)_u | q^(b)_v>
+    pair_max_err_sq: dict[str, Fraction] = {}
+    pair_fail = None
+    flat = [[vec for row in squares[a] for vec in row] for a in range(3)]
+    n_cells = d * d
     for a, b in ((0, 1), (0, 2), (1, 2)):
-        # Product matrix P of shape (d^2, d^2): row (i*d + j) is kron(q^(a)_{ij}, q^(b)_{ij})
-        qa = arr[a].reshape(d * d, d)
-        qb = arr[b].reshape(d * d, d)
-        P = (qa[:, :, None] * qb[:, None, :]).reshape(d * d, d * d)
-        G = P @ P.conj().T
-        err = float(np.max(np.abs(G - eye_d2)))
-        pair_errors[f"({a+1},{b+1})"] = err
-        sv = float(np.linalg.svd(P, compute_uv=False)[-1])
-        min_sv_pair = min(min_sv_pair, sv)
+        key = f"({a+1},{b+1})"
+        m_err = Fraction(0)
+        fa, fb = flat[a], flat[b]
+        for u in range(n_cells):
+            for v in range(u + 1, n_cells):
+                ipa = _inner(fa[u], fa[v])
+                if ipa.is_zero():
+                    continue
+                ipb = _inner(fb[u], fb[v])
+                if ipb.is_zero():
+                    continue
+                prod_sq = ipa.norm_sq() * ipb.norm_sq()
+                if prod_sq > m_err:
+                    m_err = prod_sq
+                    if pair_fail is None:
+                        pair_fail = f"pair {key} cells ({u},{v})"
+        pair_max_err_sq[key] = m_err
 
-    max_pair_err = max(pair_errors.values())
-    overall_max_err = max(max_norm_err, max_qls_err, max_pair_err)
-    valid = (max_norm_err <= tol) and (max_qls_err <= tol) and (max_pair_err <= tol)
+    exact_valid = (
+        max_norm_err == 0
+        and max_row_err_sq == 0
+        and max_col_err_sq == 0
+        and all(v == 0 for v in pair_max_err_sq.values())
+    )
 
-    is_classical, max_comm = classify_nonclassical(arr, tol=max(1e-7, 100.0 * tol))
-
-    if valid:
-        milestone = "L3_full_3_MOQLS_10" if d == 10 else f"valid_3_MOQLS_{d}"
+    if exact_valid:
+        is_classical, max_comm = classify_nonclassical(squares)
+        milestone = "L3_full_3_MOQLS_10" if d == 10 else f"exact_3_MOQLS_{d}"
         msg = (
-            f"VALID 3-MOQLS({d}) ({'classical' if is_classical else 'non-classical'}): "
-            f"max_norm_err={max_norm_err:.3e}, max_qls_err={max_qls_err:.3e}, "
-            f"max_pair_err={max_pair_err:.3e}, min_sv={min(min_sv_qls, min_sv_pair):.6f}"
+            f"EXACT VALID 3-MOQLS({d}) over Q(i) "
+            f"({'classical' if is_classical else 'non-classical'}, "
+            f"max_commutator_norm={max_comm:.3e})"
         )
     else:
+        is_classical = None
+        max_comm = None
         reasons = []
-        if max_norm_err > tol:
-            reasons.append(f"norm error {max_norm_err:.3e} > {tol:.1e}")
-        if max_qls_err > tol:
-            reasons.append(f"QLS Gram error {max_qls_err:.3e} > {tol:.1e} (worst: {worst_qls_loc})")
-        if max_pair_err > tol:
-            bad = [f"{k}:{v:.3e}" for k, v in pair_errors.items() if v > tol]
-            reasons.append(f"pair product-basis Gram error > {tol:.1e} ({', '.join(bad)})")
+        if norm_fail:
+            reasons.append(f"non-unit norm ({norm_fail})")
+        if row_fail:
+            reasons.append(f"non-orthogonal row ({row_fail})")
+        if col_fail:
+            reasons.append(f"non-orthogonal col ({col_fail})")
+        if pair_fail:
+            reasons.append(f"non-orthogonal product pair ({pair_fail})")
         milestone = "failed"
-        msg = "INVALID: " + "; ".join(reasons)
+        msg = "INVALID (exact Q(i) check failed): " + "; ".join(reasons)
 
     return {
-        "valid": valid,
+        "valid": exact_valid,
+        "exact_field": "Q(i)",
         "order": d,
-        "tolerance": tol,
         "is_classical": is_classical,
-        "max_commutator_norm": round(max_comm, 12),
-        "max_norm_err": max_norm_err,
-        "max_row_err": max_row_err,
-        "max_col_err": max_col_err,
-        "max_pair_err": max_pair_err,
-        "pair_errors": pair_errors,
-        "min_singular_value": min(min_sv_qls, min_sv_pair),
+        "max_commutator_norm": max_comm,
+        "max_norm_sq_err": float(max_norm_err),
+        "max_row_err": math.sqrt(float(max_row_err_sq)),
+        "max_col_err": math.sqrt(float(max_col_err_sq)),
+        "max_pair_err": math.sqrt(float(max(pair_max_err_sq.values()))),
+        "pair_errors": {k: math.sqrt(float(v)) for k, v in pair_max_err_sq.items()},
         "milestone": milestone,
-        "score": 100.0 if valid else 0.0,
+        "score": 100.0 if exact_valid else 0.0,
         "message": msg,
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Certified verifier for Physics Commons PC-840 (3-MOQLS(d))")
-    parser.add_argument("submission", type=Path, help="Path to JSON/NPZ submission file or directory")
+    parser = argparse.ArgumentParser(description="Exact Q(i) verifier for Physics Commons PC-840 (3-MOQLS(d))")
+    parser.add_argument("submission", type=Path, help="Path to exact JSON submission file or directory")
     parser.add_argument("--order", type=int, default=10, help="Expected Latin square order d (default: 10 for PC-840)")
-    parser.add_argument("--tol", type=float, default=1e-9, help="Maximum allowed Gram/norm error (default: 1e-9)")
     args = parser.parse_args()
 
     try:
-        arr, declared_order = load_squares(args.submission)
+        squares, declared_order = load_squares(args.submission)
         if declared_order is not None and declared_order != args.order:
             verdict = {
                 "valid": False,
@@ -281,7 +385,7 @@ def main() -> int:
                 "message": f"Declared order {declared_order} does not match expected order {args.order}",
             }
         else:
-            verdict = verify_moqls(arr, expected_order=args.order, tol=args.tol)
+            verdict = verify_moqls(squares, expected_order=args.order)
     except Exception as exc:
         verdict = {
             "valid": False,

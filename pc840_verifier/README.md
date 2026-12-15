@@ -1,18 +1,20 @@
-# Certified Verifier for Physics Commons PC-840 (`3-MOQLS(10)`)
+# Exact $\mathbb{Q}(i)$ Verifier for Physics Commons PC-840 (`3-MOQLS(10)`)
 
-Standalone Python verifier (`check.py`) and 10-case positive/negative unit-test suite (`test_verifier.py`) for **Physics Commons [PC-840](https://openrsi.foundation/openrsi-physics/#commons/p/PC-840)**: *"Do three mutually orthogonal quantum Latin squares of order ten exist?"*
+Standalone exact-arithmetic Python verifier (`check.py`, pure stdlib `fractions.Fraction`, zero NumPy/float acceptance) and 15-case test suite (`test_verifier.py`) for **Physics Commons [PC-840](https://openrsi.foundation/openrsi-physics/#commons/p/PC-840)**: *"Do three mutually orthogonal quantum Latin squares of order ten exist?"*
 
-## What `check.py` verifies
+## What `check.py` verifies (exact over $\mathbb{Q}(i)$)
 
-Given a JSON or NPZ submission encoding three $d \times d$ arrays $Q^{(1)}, Q^{(2)}, Q^{(3)}$ of vectors $q^{(a)}_{ij} \in \mathbb{C}^d$ (default `d = 10` for `PC-840`, configurable via `--order d` for smaller-order sanity checks):
+Given an exact JSON submission encoding three $d \times d$ arrays $Q^{(1)}, Q^{(2)}, Q^{(3)}$ of vectors $q^{(a)}_{ij} \in \mathbb{Q}(i)^d$ (default `d = 10` for `PC-840`, configurable via `--order d` for smaller-order tests):
 
-1. **Unit norm:** $\max_{a,i,j} \bigl|\|q^{(a)}_{ij}\|_2 - 1\bigr| \le \tau$ (default $\tau = 10^{-9}$).
-2. **Quantum Latin square property (rows & columns):** For every $a \in \{1,2,3\}$ and every row $i$ and column $j$, the $d \times d$ Gram matrix $G = M M^\dagger$ satisfies $\|G - I_d\|_{\max} \le \tau$, alongside the minimum singular value $\sigma_{\min}(M)$.
-3. **Pairwise mutual orthogonality of product vectors:** For every pair $(a,b) \in \{(1,2), (1,3), (2,3)\}$, the $d^2$ product vectors $q^{(a)}_{ij} \otimes q^{(b)}_{ij} \in \mathbb{C}^{d^2}$ satisfy $\|G^{(a,b)} - I_{d^2}\|_{\max} \le \tau$. Because each array stores vectors in $\mathbb{C}^d$ separately, arbitrary entangled two-qudit vectors in $\mathbb{C}^{d^2}$ are excluded by construction.
-4. **Classical vs. non-classical classification:** Computes the pairwise rank-1 projector commutator invariant
-   $$\max_{a, u, v} \bigl\|[P^{(a)}_u, P^{(a)}_v]\bigr\|_F = \max_{a, u, v} \sqrt{2\,|\langle u|v\rangle|^2\bigl(1 - |\langle u|v\rangle|^2\bigr)}$$
-   to report whether the valid triple is classical (`is_classical: true`) or genuinely non-classical (`is_classical: false`).
-5. **Physics Commons verdict contract:** Prints a single JSON verdict line to stdout (`valid`, `order`, `is_classical`, `max_norm_err`, `max_row_err`, `max_col_err`, `max_pair_err`, `pair_errors`, `min_singular_value`, `milestone`, `score`, `message`) and exits with code `0` iff valid.
+1. **Exact unit norm:** $\langle q^{(a)}_{ij} \mid q^{(a)}_{ij}\rangle = 1$ identically over $\mathbb{Q}(i)$ for every $(a, i, j)$.
+2. **Exact quantum Latin square property (rows & columns):** $\langle q^{(a)}_{i,j} \mid q^{(a)}_{i,j'}\rangle = \delta_{j,j'}$ and $\langle q^{(a)}_{i,j} \mid q^{(a)}_{i',j}\rangle = \delta_{i,i'}$ identically over $\mathbb{Q}(i)$.
+3. **Exact pairwise mutual orthogonality of product vectors:** For every pair $(a,b) \in \{(1,2), (1,3), (2,3)\}$ and all distinct cells $(i,j) \neq (i',j')$,
+   $$\langle q^{(a)}_{ij} \mid q^{(a)}_{i'j'}\rangle \cdot \langle q^{(b)}_{ij} \mid q^{(b)}_{i'j'}\rangle = 0$$
+   identically over $\mathbb{Q}(i)$. Arbitrary entangled two-qudit vectors in $\mathbb{C}^{d^2}$ are excluded by construction.
+4. **Strict input validation:** Rejects uncertified floating-point scalars, `.npz` float arrays, JSON `NaN`/`Infinity`, nested lists/dicts (e.g. `[[1, 999], [0, 888]]`), extra dict keys, and non-integer `order` values (`bool`, `float`, `str`).
+5. **Exact non-classicality classification (zero hardcoded floor):** Computes the exact normalized rank-1 projector commutator invariant
+   $$\|[P_u, P_v]\|_F^2 = 2 r (1 - r), \qquad r = \frac{|\langle u \mid v\rangle|^2}{\|u\|^2 \|v\|^2} \in \mathbb{Q} \cap [0, 1]$$
+   and classifies `is_classical = (max_comm_sq == 0)` exactly (guarded against unnormalized vectors if called directly), so arbitrarily small rational overlap angles (e.g. $k = 10^8$, $\|[P_u, P_v]\|_F \approx 2.83 \times 10^{-8}$) are classified accurately.
 
 ## Reproduction
 
