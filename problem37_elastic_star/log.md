@@ -1,0 +1,17 @@
+# Work Log — Problem 37 (`elastic-star-compactness`)
+
+## Method
+
+1. **Exact Linear Basis Precomputation**:
+   - Enumerated all 23 symmetric monomial orbits $0 \le a \le b \le c$, $a+b+c \le 6$ of the rest-frame energy density $F(x_1, x_2, x_3)$.
+   - Used exact rational (`fractions.Fraction`) symbolic differentiation and exact division by $(u - v)$ matching the official `solver.py` definitions to precompute the exact linear map from the 23 orbit coefficients to the 14 collapsed bivariate polynomials $(R, p_r, p_t, D, E, q_d, q_h, f_1, f_2, f_{11}, f_{12}, f_{22}, f_{23}, G)$ over the 28 distinct $(u^i v^j)$ monomials.
+2. **Exact-Parity C Evaluator**:
+   - Implemented the binary64 RK4 equilibrium, acoustic-tensor determinant minimization on $t \in [0, 1]$, and zero-frequency radial perturbation equations in C (`gcc -O3`, IEEE-754 compliant) and verified agreement with the official Python `solver.py` at `n = 4096` (`|C_C - C_Py| = 0.000e+00`, `|surf_C - surf_Py| = 3.33e-16`), reducing evaluation latency to ~`0.5 ms` at `n = 256`.
+   - Added a soft-constraint evaluation mode that integrates to the free surface without early abort on marginal acoustic/stability violations, exposing smooth constraint margins to the optimizer.
+3. **Multi-Stage Optimization**:
+   - **Stage 1 (degree $\le 4$, 11 orbits, 16 CPU cores)**: Starting from stiff-fluid and shear-augmented seeds, adaptive directional/evolutionary search reached `C = 0.388918` (matching the 2022–2026 published `0.389` record) where surface acoustic margin and radial stability became active.
+   - **Stage 2 (full 23 orbits, degree $\le 6$, 16 CPU cores, 90 s)**: Switched to full-covariance CMA-ES with orbit-multiplicity coordinate scaling and ramped soft-constraint penalties (`ac >= 3e-6`, `en >= 3e-6`, `surf >= 2.5e-4`, `cond <= 750`), breaking through the published record to `C = 0.393718` (`L3`, `score = 39.6801` on official `tests/check.py`).
+   - **Stage 3 (full 23 orbits, 24 CPU cores, 180 s)**: Continued multi-start full-covariance CMA-ES from the top Stage 2 solutions, reaching `C_4096 = 0.394209241170` / `C_8192 = 0.394209241174` (`cond_ratio = 91.66 << 1000`, `radial_stability_indicator = 2.1389e-4 > 1e-4`).
+   - **Stage 4 (high-$p_c$ basin check, 24 CPU cores, 60 s)**: Explored higher central-pressure initializations; candidates with $C > 0.40$ remained on the radially unstable branch (`surface_mode < 0`), confirming the Stage 3 candidate as our best strictly stable, causal, well-conditioned solution.
+4. **Final Verification**:
+   - Rounded coefficients to 12 decimal places in `submission/star.json` (2,560 bytes) and verified directly with the unmodified official `tests/check.py` (`valid: true`, `level: 3`, `milestone: "L3"`, `score: 40.8035`, `compactness: 0.39420724116959077`, `elapsed_seconds: 2.43`).
