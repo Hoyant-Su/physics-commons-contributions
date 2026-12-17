@@ -21,9 +21,10 @@ Mathematical specification (exact arithmetic over Q(i)):
        two-qudit entries in C^(d^2) are disallowed by construction.
 
 Input format (JSON only — uncertified floating-point/NPZ inputs are rejected):
-  JSON object with allowed keys {"squares"} or {"order", "squares"}:
-    - "order" (optional): strict JSON integer (not bool, float, or string).
-    - "squares": list of 3 arrays of shape (d, d, d), where each complex entry is:
+  JSON object with required key "squares" and optional keys "order" and "note":
+    - "order" (optional): strict JSON integer >= 2 (not bool, float, or string).
+    - "note" (optional): free-form metadata ignored by the mathematical checks.
+    - "squares": list of 3 arrays of shape (d, d, d) with d >= 2, where each complex entry is:
         * an exact real scalar: strict int (not bool) or exact rational/decimal string ("3/5", "-0.25"), OR
         * a 2-element list [re, im] of exact real scalars, OR
         * a dict {"re": re, "im": im} with NO extra keys, where re and im are exact real scalars.
@@ -141,9 +142,9 @@ def _parse_scalar(x: Any) -> QComplex:
 
 
 def _parse_strict_order(val: Any) -> int:
-    """Require declared order to be a strict positive Python int (reject bool, float, str, NaN)."""
-    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
-        raise ValueError(f"'order' must be a strict positive integer, got {type(val).__name__}: {val!r}")
+    """Require declared order to be a strict Python int >= 2 (reject bool, float, str, <= 1)."""
+    if isinstance(val, bool) or not isinstance(val, int) or val < 2:
+        raise ValueError(f"'order' must be a strict integer >= 2, got {type(val).__name__}: {val!r}")
     return val
 
 
@@ -207,7 +208,7 @@ def load_squares(path: Path) -> Tuple[list[list[list[list[QComplex]]]], int | No
     return squares, declared_order
 
 
-def classify_nonclassical(squares: list[list[list[list[QComplex]]]]) -> Tuple[bool, float]:
+def _classify_nonclassical_exact(squares: list[list[list[list[QComplex]]]]) -> Tuple[bool, Fraction]:
     """
     Exact non-classicality classification over Q(i) with ZERO hardcoded float floor.
     Guarded against unnormalized vectors if called directly: normalizes each pair's
@@ -216,7 +217,7 @@ def classify_nonclassical(squares: list[list[list[list[QComplex]]]]) -> Tuple[bo
     For rank-1 projectors P_u = |u><u|/||u||^2 and P_v = |v><v|/||v||^2:
       ||[P_u, P_v]||_F^2 = 2 * r * (1 - r),  where r = |<u|v>|^2 / (||u||^2 ||v||^2) in [0, 1].
     All projectors within each square pairwise commute iff r in {0, 1} for every pair (u, v).
-    Returns (is_classical, max_commutator_frobenius_norm_float).
+    Returns (is_classical, max_commutator_frobenius_norm_sq_exact).
     """
     max_comm_sq = Fraction(0)
     for a in range(3):
@@ -240,7 +241,13 @@ def classify_nonclassical(squares: list[list[list[list[QComplex]]]]) -> Tuple[bo
                 comm_sq = Fraction(2) * r * (Fraction(1) - r)
                 if comm_sq > max_comm_sq:
                     max_comm_sq = comm_sq
-    return (max_comm_sq == 0), math.sqrt(float(max_comm_sq))
+    return (max_comm_sq == 0), max_comm_sq
+
+
+def classify_nonclassical(squares: list[list[list[list[QComplex]]]]) -> Tuple[bool, float]:
+    """Return (is_classical, max_commutator_frobenius_norm_float) using exact Q(i) classification."""
+    is_classical, max_comm_sq = _classify_nonclassical_exact(squares)
+    return is_classical, math.sqrt(float(max_comm_sq))
 
 
 def verify_moqls(
@@ -248,6 +255,14 @@ def verify_moqls(
     expected_order: int = 10,
 ) -> dict[str, Any]:
     """Exact verification of unit norms, row/column QLS, and pairwise product-basis Gram equations."""
+    if isinstance(expected_order, bool) or not isinstance(expected_order, int) or expected_order < 2:
+        return {
+            "valid": False,
+            "order": expected_order,
+            "milestone": "invalid_order",
+            "score": 0.0,
+            "message": f"Expected order must be an integer >= 2, got {expected_order!r}",
+        }
     if len(squares) != 3:
         return {"valid": False, "milestone": "invalid_shape", "score": 0.0, "message": "Expected 3 squares"}
     d = len(squares[0])
@@ -329,16 +344,23 @@ def verify_moqls(
     )
 
     if exact_valid:
-        is_classical, max_comm = classify_nonclassical(squares)
+        is_classical, max_comm_sq = _classify_nonclassical_exact(squares)
+        max_comm = math.sqrt(float(max_comm_sq))
+        max_comm_sq_str = str(max_comm_sq)
         milestone = "L3_full_3_MOQLS_10" if d == 10 else f"exact_3_MOQLS_{d}"
+        comm_note = (
+            f"max_commutator_norm={max_comm:.3e}"
+            if (is_classical or max_comm > 0.0)
+            else "max_commutator_norm_float_underflowed (see exact max_commutator_norm_sq)"
+        )
         msg = (
             f"EXACT VALID 3-MOQLS({d}) over Q(i) "
-            f"({'classical' if is_classical else 'non-classical'}, "
-            f"max_commutator_norm={max_comm:.3e})"
+            f"({'classical' if is_classical else 'non-classical'}, {comm_note})"
         )
     else:
         is_classical = None
         max_comm = None
+        max_comm_sq_str = None
         reasons = []
         if norm_fail:
             reasons.append(f"non-unit norm ({norm_fail})")
@@ -351,17 +373,24 @@ def verify_moqls(
         milestone = "failed"
         msg = "INVALID (exact Q(i) check failed): " + "; ".join(reasons)
 
+    max_pair_err_sq = max(pair_max_err_sq.values())
     return {
         "valid": exact_valid,
         "exact_field": "Q(i)",
         "order": d,
         "is_classical": is_classical,
         "max_commutator_norm": max_comm,
+        "max_commutator_norm_sq": max_comm_sq_str,
         "max_norm_sq_err": float(max_norm_err),
+        "max_norm_sq_err_exact": str(max_norm_err),
         "max_row_err": math.sqrt(float(max_row_err_sq)),
+        "max_row_err_sq_exact": str(max_row_err_sq),
         "max_col_err": math.sqrt(float(max_col_err_sq)),
-        "max_pair_err": math.sqrt(float(max(pair_max_err_sq.values()))),
+        "max_col_err_sq_exact": str(max_col_err_sq),
+        "max_pair_err": math.sqrt(float(max_pair_err_sq)),
+        "max_pair_err_sq_exact": str(max_pair_err_sq),
         "pair_errors": {k: math.sqrt(float(v)) for k, v in pair_max_err_sq.items()},
+        "pair_errors_sq_exact": {k: str(v) for k, v in pair_max_err_sq.items()},
         "milestone": milestone,
         "score": 100.0 if exact_valid else 0.0,
         "message": msg,
@@ -371,21 +400,30 @@ def verify_moqls(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Exact Q(i) verifier for Physics Commons PC-840 (3-MOQLS(d))")
     parser.add_argument("submission", type=Path, help="Path to exact JSON submission file or directory")
-    parser.add_argument("--order", type=int, default=10, help="Expected Latin square order d (default: 10 for PC-840)")
+    parser.add_argument("--order", type=int, default=10, help="Expected Latin square order d >= 2 (default: 10 for PC-840)")
     args = parser.parse_args()
 
     try:
-        squares, declared_order = load_squares(args.submission)
-        if declared_order is not None and declared_order != args.order:
+        if args.order < 2:
             verdict = {
                 "valid": False,
-                "order": declared_order,
-                "milestone": "wrong_order",
+                "order": args.order,
+                "milestone": "invalid_order",
                 "score": 0.0,
-                "message": f"Declared order {declared_order} does not match expected order {args.order}",
+                "message": f"Expected order must be an integer >= 2, got {args.order}",
             }
         else:
-            verdict = verify_moqls(squares, expected_order=args.order)
+            squares, declared_order = load_squares(args.submission)
+            if declared_order is not None and declared_order != args.order:
+                verdict = {
+                    "valid": False,
+                    "order": declared_order,
+                    "milestone": "wrong_order",
+                    "score": 0.0,
+                    "message": f"Declared order {declared_order} does not match expected order {args.order}",
+                }
+            else:
+                verdict = verify_moqls(squares, expected_order=args.order)
     except Exception as exc:
         verdict = {
             "valid": False,

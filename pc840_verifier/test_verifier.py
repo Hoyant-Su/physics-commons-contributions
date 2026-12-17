@@ -232,7 +232,82 @@ def run_tests() -> None:
         pr_npz = subprocess.run([sys.executable, "-I", str(check_py), str(npz_p), "--order", "4"], capture_output=True, text=True)
         assert pr_npz.returncode == 1 and json.loads(pr_npz.stdout.strip())["valid"] is False
 
-    print("ALL 15 EXACT PC-840 VERIFIER & REGRESSION TESTS PASSED (including small-angle non-classical 3-MOQLS(16) k=10^8).")
+        # 16. Independent non-classical order-8 family (F_8 = F_2[T]/(T^3+T+1)) at k=3 and extreme k=10^180
+        def _f8_mul(x: int, y: int) -> int:
+            n = 0
+            while y:
+                if y & 1:
+                    n ^= x
+                x = (x << 1) ^ (11 if x & 4 else 0)
+                y >>= 1
+            return n
+
+        def _make_nonclassical_order8(k: int) -> list:
+            c_str = f"{k*k - 1}/{k*k + 1}"
+            d_str = f"{2*k}/{k*k + 1}"
+            sq = []
+            for s in (1, 4, 7):
+                grid = []
+                for x in range(8):
+                    row = []
+                    for y in range(8):
+                        t = x ^ _f8_mul(s, y)
+                        v = [0] * 8
+                        v[t] = 1
+                        if s == 1 and y < 4 and t < 2:
+                            v[t] = c_str
+                            v[t ^ 1] = [0, d_str]
+                        row.append(v)
+                    grid.append(row)
+                sq.append(grid)
+            return sq
+
+        for k in (3, 10**180):
+            s8 = _make_nonclassical_order8(k)
+            p8 = td_p / f"order8_k{len(str(k))}.json"
+            p8.write_text(json.dumps({"order": 8, "squares": s8, "note": f"F8 non-classical k={k}"}), encoding="utf-8")
+            pr8 = subprocess.run([sys.executable, "-I", str(check_py), str(p8), "--order", "8"], capture_output=True, text=True)
+            v8 = json.loads(pr8.stdout.strip())
+            assert pr8.returncode == 0 and v8["valid"] is True and v8["is_classical"] is False, v8
+            assert v8["max_commutator_norm_sq"] not in (None, "0"), v8
+            if k == 10**180:
+                assert v8["max_commutator_norm"] == 0.0 and "underflow" in v8["message"], v8
+            # Undo rotation at a single cell while preserving unit norm -> must be rejected
+            s8[0][0][0] = [1] + [0] * 7
+            p8_bad = td_p / f"order8_bad_k{len(str(k))}.json"
+            p8_bad.write_text(json.dumps({"order": 8, "squares": s8}), encoding="utf-8")
+            pr8_bad = subprocess.run([sys.executable, "-I", str(check_py), str(p8_bad), "--order", "8"], capture_output=True, text=True)
+            assert pr8_bad.returncode == 1 and json.loads(pr8_bad.stdout.strip())["valid"] is False
+
+        # 17. Order-7 classical with exact imaginary phases
+        s7 = [
+            [[[([0, 1] if (i + j) % 2 else "1") if h == (i + s * j) % 7 else 0 for h in range(7)] for j in range(7)] for i in range(7)]
+            for s in (1, 2, 3)
+        ]
+        p7 = td_p / "order7_phases.json"
+        p7.write_text(json.dumps({"order": 7, "squares": s7}), encoding="utf-8")
+        pr7 = subprocess.run([sys.executable, "-I", str(check_py), str(p7), "--order", "7"], capture_output=True, text=True)
+        v7 = json.loads(pr7.stdout.strip())
+        assert pr7.returncode == 0 and v7["valid"] is True and v7["is_classical"] is True, v7
+
+        # 18. Order-10 all-zero submission rejected with exact rational error reporting
+        s10_zero = [[[[0] * 10 for _ in range(10)] for _ in range(10)] for _ in range(3)]
+        p10z = td_p / "order10_zero.json"
+        p10z.write_text(json.dumps({"order": 10, "squares": s10_zero}), encoding="utf-8")
+        pr10z = subprocess.run([sys.executable, "-I", str(check_py), str(p10z)], capture_output=True, text=True)
+        v10z = json.loads(pr10z.stdout.strip())
+        assert pr10z.returncode == 1 and v10z["valid"] is False and v10z["max_norm_sq_err_exact"] == "1", v10z
+
+        # 19. Invalid orders (< 2) rejected at CLI and declared-order level
+        s1 = [[[[1]]] for _ in range(3)]
+        p1 = td_p / "order1.json"
+        p1.write_text(json.dumps({"order": 1, "squares": s1}), encoding="utf-8")
+        for bad_ord in ("1", "0", "-2"):
+            pr_ord = subprocess.run([sys.executable, "-I", str(check_py), str(p1), "--order", bad_ord], capture_output=True, text=True)
+            v_ord = json.loads(pr_ord.stdout.strip())
+            assert pr_ord.returncode == 1 and v_ord["valid"] is False and v_ord["milestone"] == "invalid_order", v_ord
+
+    print("ALL 19 EXACT PC-840 VERIFIER & REGRESSION TESTS PASSED (including order-8 k=10^180 exact rational reporting, order-7 phases, order-10 zero, and order >= 2 enforcement).")
 
 
 if __name__ == "__main__":
